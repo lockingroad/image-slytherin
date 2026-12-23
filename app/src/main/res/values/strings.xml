@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">端侧影像</string>
+    <string name="subtitle_home">26 款端侧视觉与图像编辑模型集合</string>
+    <string name="search_hint">搜索模型名称、文件格式或用途…</string>
+    <string name="tab_workbench">实机工作台</string>
+    <string name="tab_guide">核心用法</string>
+    <string name="action_import_photo">导入照片</string>
+    <string name="action_save_photo">保存至相册</string>
+    <string name="action_share_photo">分享结果</string>
+    <string name="action_reset_view">重置视图</string>
+    <string name="action_toggle_overlay">叠加层</string>
+    <string name="action_compare">原图对比</string>
+    <string name="action_run_model">执行推理</string>
+    <string name="action_clear_mask">清除涂抹</string>
+    <string name="action_copy_code">复制代码</string>
+    <string name="copied_to_clipboard">代码已复制到剪贴板</string>
+    <string name="saved_to_gallery">已保存到系统相册 Pictures/EdgeVision</string>
+    <string name="save_failed">保存失败，请重试</string>
+    <string name="share_chooser_title">分享处理后的图片</string>
+    <string name="no_matching_models">未找到匹配的模型，试试其他关键词</string>
+    <string name="engine_mlkit">ML Kit 实机推理</string>
+    <string name="engine_dsp">端侧实时算法</string>
+    <string name="engine_hybrid">ML Kit + 算法</string>
+    <string name="sample_portrait">人像特写</string>
+    <string name="sample_fullbody">全身建筑</string>
+    <string name="sample_night">暗光街景</string>
+    <string name="sample_scene">静物文字</string>
+    <string name="nav_back_desc">返回列表</string>
+    <string name="clear_search_desc">清除搜索</string>
+    <string name="toggle_theme_desc">切换深浅主题</string>
+</resources>

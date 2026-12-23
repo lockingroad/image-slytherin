@@ -1,0 +1,6 @@
+{
+  "name": "端侧影像",
+  "description": "面向 Android 的端侧图像编辑与视觉模型集合，涵盖 26 款模型的核心用法详解与可复用图片处理工作台。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
