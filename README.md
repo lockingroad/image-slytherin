@@ -8,7 +8,8 @@
 
 1. 打开「目标检测」，选择场景样图。画布下方显示本次运行的引擎和结果；只有 ML Kit 返回了分类标签，才会显示对应的分类置信度。
 2. 打开「图片形变/瘦身」，选择全身样图，调整长腿拉伸并切换背景锁。锁定时，掩膜为零的像素不移动；分割失败或未找到前景时保留原图。
-3. 搜索 `SAM`，进入「通用/交互抠图」，点选一个区域并调整容差。当前是按颜色选取连通区域，不能理解物体语义。指南中的 SAM 权重、张量规格和示例代码仅供参考。
+3. 打开「OCR / 改字 / 条码」，导入有字的图片，选择识别出的文字框或点击空白位置添加手动选区，输入替换文字（清空则擦除），设置对齐/颜色/字号后执行改字。画布可切换原图与处理图，保存结果会保存处理图。
+4. 搜索 `SAM`，进入「通用/交互抠图」，点选一个区域并调整容差。当前是按颜色选取连通区域，不能理解物体语义。指南中的 SAM 权重、张量规格和示例代码仅供参考。
 
 ## 本地构建
 
@@ -63,7 +64,11 @@ fi
 | 23 | 目标检测 | ML Kit 目标定位与粗粒度分类 | YOLOX-Nano / YOLO11n |
 | 24 | 画质打分 | 清晰度、曝光、对比度、饱和度和构图规则 | NIMA / MUSIQ / GAIC |
 | 25 | 相册检索/相似图 | 64 维 HSV 和分区亮度特征，与四张内置样图计算余弦相似度 | SigLIP / DINOv2 |
-| 26 | OCR / 条码 | ML Kit 中文文字识别和条码扫描，分别报告结果 | PaddleOCR / ML Kit |
+| 26 | OCR / 改字 / 条码 | ML Kit 中文文字识别、条码扫描；本地扩散修补文字框并用系统字体重绘 | PP-OCRv4/v5 Mobile |
+
+## 改字说明与限制
+
+改字使用现有的 ML Kit 中文 OCR 行框，不打包或运行旧仓库的 PP-OCR ONNX 权重；文字为空、识别失败时可点画布手动创建小选区。清空替换文字即仅擦除；重新执行总是从原图开始，不会重复修补已修补的结果。选择或参数变化后先失效旧预览，避免保存过期结果；选择「还原编辑」清除修改及预览。模拟器保存重导的替换字肉眼可见，但当前 ML Kit Chinese OCR 未能重识别小字号替换字；识别质量尚未验收。复杂纹理、旋转文字和匹配原字体仍可能出现瑕疵，自动字色只按框外背景亮度选择黑或白。局部修补是像素扩散而非 LaMa/MI-GAN 生成式模型。手动选区为点击处的固定大小框，不支持拖动调整；使用前应检查框没有覆盖其他内容。
 
 ## 结果、回退与离线行为
 
@@ -83,9 +88,19 @@ fi
 
 **效果限制**：默认处理图长边不超过 960 像素，在 OCR 入口新导入照片时上限为 1280 像素。颜色相近的不同内容可能获得很高的相似度，不能据此自动去重。涂抹必须保留部分参考区域，大面积复杂纹理修补可能出现色块。
 
+## 下一步模型评估（未集成）
+
+| 候选 | 公开来源与大小 | Android 接入前的验证门槛 |
+|---|---|---|
+| PP-OCRv5 Mobile 检测 + 识别 | [PaddleOCR 模型目录](https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/model_list.md)列出推理模型约 4.7 MB + 16 MB；v4 同类约 4.7 MB + 10.5 MB | 与当前 ML Kit 同图比文字框、中文/英文错误率；核对转换后 ONNX 权重许可、字典与解码，实测 arm64 内存、首启和耗时。官方 v5 与 v4 的精度表基于自建数据集，不能当作本工程或手机的结果。 |
+| RapidOCR 的 PP-OCR ONNX/MNN | [模型许可公告](https://github.com/RapidAI/RapidOCR/blob/main/python/MODEL_LICENSES.md)将登记的模型标记为 Apache-2.0；只覆盖其注册表列出的具体文件 | 逐文件记录来源、SHA、归属和通知；验证 Android 算子/ABI、方向文字、模型冷启动以及实际权重可分发性。 |
+| LaMa big-lama ONNX | [第三方 Android ONNX 变体](https://huggingface.co/AUXOUT-TEAM/agit-lama-inpainting)声称 CPU 可用，文件约 103 MB、opset 18、Apache-2.0 | 只在局部文字掩膜、复杂纹理与原图边界评估；确认上游权重许可、峰值内存、延迟与画质再决定是否按需下载，不直接随 APK 打包。 |
+
+本版本没有引入新的 ONNX/MNN runtime 或权重；候选许可、质量和大小尚未在本项目 Android 真机核验。[ML Kit 官方文档](https://developers.google.com/ml-kit/vision/text-recognition/v2/android)区分随包模型与动态下载，本工程依赖的是随包中文识别库，但仍须做离线首启检查。
+
 ## 验证范围
 
-本次使用 JDK 21 完成 Kotlin 编译、17 项主机测试和 Debug APK 构建，APK 签名校验通过。因 Maven Central 限流，实测命令额外使用了本机初始化脚本，将 Gradle 和 Robolectric 的 Maven Central 请求指向 Google 镜像；该脚本不属于项目，通常直接运行上面的命令即可。
+本次使用 JDK 21 完成 Kotlin 编译、21 项主机测试和 Debug APK 构建，APK 签名校验通过。因 Maven Central 限流，实测命令额外使用了本机初始化脚本，将 Gradle 和 Robolectric 的 Maven Central 请求指向 Google 镜像；该脚本不属于项目，通常直接运行上面的命令即可。
 
 ```bash
 ./gradlew --max-workers=2 -I /tmp/edge-review.init.gradle \

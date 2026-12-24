@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.data.CanvasInteractionMode
 import com.example.data.WorkbenchOutput
+import com.example.data.TextEditRegion
 import com.example.ui.theme.CanvasMatteDark
 import com.example.ui.theme.OverlayAmber
 import com.example.ui.theme.OverlayCyan
@@ -89,6 +92,8 @@ fun ImageLabCanvas(
     onBrushStrokeStart: (PointF) -> Unit,
     onBrushStrokePoint: (PointF) -> Unit,
     onTapPoint: (PointF) -> Unit,
+    textEditRegions: List<TextEditRegion> = emptyList(),
+    selectedTextIndex: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     var scale by remember(originalBitmap) { mutableFloatStateOf(1f) }
@@ -96,7 +101,7 @@ fun ImageLabCanvas(
     var splitFraction by remember(originalBitmap) { mutableFloatStateOf(0.5f) }
 
     val hasProcessed = output.processedBitmap != null
-    val effectiveCompare = compareEnabled && hasProcessed && interactionMode == CanvasInteractionMode.VIEW_AND_COMPARE
+    val effectiveCompare = compareEnabled && hasProcessed && (interactionMode == CanvasInteractionMode.VIEW_AND_COMPARE || textEditRegions.isNotEmpty())
 
     val origImg = remember(originalBitmap) { originalBitmap?.asImageBitmap() }
     val procImg = remember(output.processedBitmap) { output.processedBitmap?.asImageBitmap() }
@@ -122,8 +127,8 @@ fun ImageLabCanvas(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(interactionMode) {
-                    if (interactionMode == CanvasInteractionMode.VIEW_AND_COMPARE) {
+                .pointerInput(interactionMode, textEditRegions.isNotEmpty()) {
+                    if (interactionMode == CanvasInteractionMode.VIEW_AND_COMPARE || textEditRegions.isNotEmpty()) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             val newScale = (scale * zoom).coerceIn(1f, 4f)
                             scale = newScale
@@ -251,7 +256,7 @@ fun ImageLabCanvas(
 
                 // Vector overlays mapped to exact image rect
                 if (showOverlays) {
-                    drawVisionOverlays(output, left, top, drawW, drawH)
+                    drawVisionOverlays(output, left, top, drawW, drawH, textEditRegions, selectedTextIndex)
                 }
 
                 // Tap prompt marker (SAM 2.1)
@@ -289,15 +294,17 @@ fun ImageLabCanvas(
                 }
             }
 
-            // Invisible draggable overlay specifically for split-slider handle
+            // Keep text boxes tappable outside the narrow split handle.
             if (effectiveCompare) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(left, drawW) {
-                            detectDragGestures { change, _ ->
+                        .offset { IntOffset((left + drawW * splitFraction - with(density) { 20.dp.toPx() }).roundToInt(), 0) }
+                        .width(40.dp)
+                        .fillMaxHeight()
+                        .pointerInput(drawW) {
+                            detectDragGestures { change, drag ->
                                 change.consume()
-                                splitFraction = ((change.position.x - left) / drawW).coerceIn(0.05f, 0.95f)
+                                splitFraction = (splitFraction + drag.x / drawW).coerceIn(0.05f, 0.95f)
                             }
                         },
                 )
@@ -335,7 +342,8 @@ fun ImageLabCanvas(
             // Interaction hint chip at top-left
             val hintText = when {
                 interactionMode == CanvasInteractionMode.BRUSH_MASK -> "手指涂抹需要消除的区域"
-                interactionMode == CanvasInteractionMode.TAP_POINT -> "点击画面任意物体进行交互抠图"
+                interactionMode == CanvasInteractionMode.TAP_POINT && textEditRegions.isNotEmpty() -> "点选文字框，点空白处可添加手动选区"
+                interactionMode == CanvasInteractionMode.TAP_POINT -> "点击画面选择区域"
                 scale > 1.05f -> "${String.format("%.1f", scale)}× 缩放中"
                 else -> null
             }
@@ -398,7 +406,7 @@ fun ImageLabCanvas(
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    if (hasProcessed && interactionMode == CanvasInteractionMode.VIEW_AND_COMPARE) {
+                    if (hasProcessed && (interactionMode == CanvasInteractionMode.VIEW_AND_COMPARE || textEditRegions.isNotEmpty())) {
                         IconButton(
                             onClick = onToggleCompare,
                             modifier = Modifier.testTag("canvas_compare_toggle"),
@@ -483,6 +491,8 @@ private fun DrawScope.drawVisionOverlays(
     top: Float,
     drawW: Float,
     drawH: Float,
+    textEditRegions: List<TextEditRegion>,
+    selectedTextIndex: Int?,
 ) {
     // Faces (bounding box + landmarks + contours)
     output.faces.forEach { face ->
@@ -582,6 +592,18 @@ private fun DrawScope.drawVisionOverlays(
             size = Size(rW, rH),
             style = Stroke(width = 1.6.dp.toPx()),
         )
+    }
+
+    textEditRegions.forEachIndexed { index, region ->
+        if (index == selectedTextIndex || region.recognizedText.isEmpty()) {
+            val box = region.box
+            drawRect(
+                color = if (index == selectedTextIndex) OverlayAmber else OverlayEmerald,
+                topLeft = Offset(left + box.left * drawW, top + box.top * drawH),
+                size = Size(box.width() * drawW, box.height() * drawH),
+                style = Stroke(width = 2.8.dp.toPx()),
+            )
+        }
     }
 
     // Barcodes / QR

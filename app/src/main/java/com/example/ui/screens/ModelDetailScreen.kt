@@ -43,6 +43,8 @@ import com.example.R
 import com.example.core.ui.AppIcons
 import com.example.data.EdgeModel
 import com.example.data.SampleAsset
+import com.example.data.TextAlignment
+import com.example.data.TextInk
 import com.example.ui.viewmodel.MainUiState
 import kotlinx.coroutines.launch
 
@@ -65,6 +67,13 @@ fun ModelDetailScreen(
     onClearBrush: () -> Unit,
     onTapPoint: (PointF) -> Unit,
     onManualRun: () -> Unit,
+    onSelectTextRegion: (Int) -> Unit,
+    onChangeReplacementText: (String) -> Unit,
+    onChangeTextAlignment: (TextAlignment) -> Unit,
+    onChangeTextInk: (TextInk) -> Unit,
+    onChangeTextScale: (Float) -> Unit,
+    onApplyTextEdits: () -> Unit,
+    onResetTextEdits: () -> Unit,
     onSaveResult: suspend () -> Boolean,
     onShareResult: suspend (String) -> Unit,
 ) {
@@ -182,6 +191,13 @@ fun ModelDetailScreen(
                         onClearBrush = onClearBrush,
                         onTapPoint = onTapPoint,
                         onManualRun = onManualRun,
+                        onSelectTextRegion = onSelectTextRegion,
+                        onChangeReplacementText = onChangeReplacementText,
+                        onChangeTextAlignment = onChangeTextAlignment,
+                        onChangeTextInk = onChangeTextInk,
+                        onChangeTextScale = onChangeTextScale,
+                        onApplyTextEdits = onApplyTextEdits,
+                        onResetTextEdits = onResetTextEdits,
                         onSaveResult = handleSave,
                         onShareResult = handleShare,
                         modifier = Modifier
@@ -234,6 +250,13 @@ fun ModelDetailScreen(
                             onClearBrush = onClearBrush,
                             onTapPoint = onTapPoint,
                             onManualRun = onManualRun,
+                            onSelectTextRegion = onSelectTextRegion,
+                            onChangeReplacementText = onChangeReplacementText,
+                        onChangeTextAlignment = onChangeTextAlignment,
+                        onChangeTextInk = onChangeTextInk,
+                        onChangeTextScale = onChangeTextScale,
+                            onApplyTextEdits = onApplyTextEdits,
+                            onResetTextEdits = onResetTextEdits,
                             onSaveResult = handleSave,
                             onShareResult = handleShare,
                         )

@@ -94,6 +94,13 @@ class MainActivity : ComponentActivity() {
                                 onClearBrush = viewModel::clearBrushMask,
                                 onTapPoint = viewModel::onCanvasTap,
                                 onManualRun = viewModel::triggerManualRun,
+                                onSelectTextRegion = viewModel::selectTextRegion,
+                                onChangeReplacementText = viewModel::changeReplacementText,
+                                onChangeTextAlignment = viewModel::changeTextAlignment,
+                                onChangeTextInk = viewModel::changeTextInk,
+                                onChangeTextScale = viewModel::changeTextScale,
+                                onApplyTextEdits = viewModel::applyTextEdits,
+                                onResetTextEdits = viewModel::resetTextEdits,
                                 onSaveResult = viewModel::saveCurrentResult,
                                 onShareResult = viewModel::shareCurrentResult,
                             )

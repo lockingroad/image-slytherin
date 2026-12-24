@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
+import android.graphics.RectF
 import android.net.Uri
 import android.os.SystemClock
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -18,6 +19,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.image.ImagePipeline
 import com.example.core.image.ImageProcessors
+import com.example.core.image.TextEditProcessor
 import com.example.core.image.MlKitVisionEngine
 import com.example.core.image.orFallback
 import com.example.data.DetectedFaceBox
@@ -25,6 +27,9 @@ import com.example.data.EdgeModel
 import com.example.data.EdgeModelCatalog
 import com.example.data.ModelCategory
 import com.example.data.SampleAsset
+import com.example.data.TextEditRegion
+import com.example.data.TextAlignment
+import com.example.data.TextInk
 import com.example.data.VisionOutcome
 import com.example.data.VisionResult
 import com.example.data.WorkbenchOutput
@@ -64,6 +69,8 @@ data class MainUiState(
     val showOverlays: Boolean = true,
     val compareEnabled: Boolean = true,
     val brushStrokes: List<List<PointF>> = emptyList(),
+    val textEdits: List<TextEditRegion> = emptyList(),
+    val selectedTextIndex: Int? = null,
 )
 
 // All requests and state commits run on the ViewModel main scope.
@@ -182,6 +189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sliderValues = defaults,
                 activePreset = model.defaultPreset,
                 brushStrokes = emptyList(),
+                textEdits = emptyList(), selectedTextIndex = null,
                 output = WorkbenchOutput(),
                 errorMessage = null,
                 compareEnabled = model.id !in setOf(
@@ -214,7 +222,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 currentSample = sample, isCustomPhoto = sample == null, originalBitmap = null,
-                isProcessing = true, errorMessage = null, brushStrokes = emptyList(), output = WorkbenchOutput(),
+                isProcessing = true, errorMessage = null, brushStrokes = emptyList(),
+                textEdits = emptyList(), selectedTextIndex = null, output = WorkbenchOutput(),
             )
         }
         loadRequest.start(decode, { reportError("加载图片失败", it) }, ::stopProcessing) { bmp ->
@@ -295,9 +304,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onCanvasTap(pointNormalized: PointF) {
-        if (_uiState.value.activeModelId != "sam2_tiny" || analysis == null) return
+        if (analysis == null) return
+        if (_uiState.value.activeModelId == "paddleocr_mlkit") {
+            selectTextAt(pointNormalized)
+            return
+        }
+        if (_uiState.value.activeModelId != "sam2_tiny") return
         _uiState.update { it.copy(output = WorkbenchOutput(tapPointNormalized = pointNormalized)) }
         triggerManualRun()
+    }
+
+    private fun selectTextAt(point: PointF) {
+        val regions = _uiState.value.textEdits
+        val index = regions.indexOfFirst { it.box.contains(point.x, point.y) }
+        if (index >= 0) {
+            selectTextRegion(index)
+            return
+        }
+        if (_uiState.value.originalBitmap == null || _uiState.value.isProcessing) return
+        val box = RectF(
+            (point.x - 0.18f).coerceIn(0f, 1f), (point.y - 0.04f).coerceIn(0f, 1f),
+            (point.x + 0.18f).coerceIn(0f, 1f), (point.y + 0.04f).coerceIn(0f, 1f),
+        )
+        _uiState.update {
+            it.copy(textEdits = it.textEdits + TextEditRegion(box, ""), selectedTextIndex = it.textEdits.size)
+        }
+    }
+
+    fun selectTextRegion(index: Int) {
+        _uiState.update { if (index in it.textEdits.indices) it.copy(selectedTextIndex = index) else it }
+    }
+
+    private fun updateSelectedText(transform: (TextEditRegion) -> TextEditRegion) {
+        if (_uiState.value.activeModelId != "paddleocr_mlkit") return
+        processRequest.cancel()
+        _uiState.update { state ->
+            val index = state.selectedTextIndex ?: return@update state
+            if (index !in state.textEdits.indices) return@update state
+            state.copy(
+                isProcessing = false, errorMessage = null,
+                output = state.output.copy(processedBitmap = null, statusSummary = "改字设置已变更，请重新执行"),
+                textEdits = state.textEdits.mapIndexed { i, region ->
+                    if (i == index) transform(region).copy(modified = true) else region
+                },
+            )
+        }
+    }
+
+    fun changeReplacementText(text: String) = updateSelectedText { it.copy(replacementText = text) }
+    fun changeTextAlignment(alignment: TextAlignment) = updateSelectedText { it.copy(alignment = alignment) }
+    fun changeTextInk(ink: TextInk) = updateSelectedText { it.copy(ink = ink) }
+    fun changeTextScale(scale: Float) = updateSelectedText { it.copy(fontScale = scale) }
+
+    fun resetTextEdits() {
+        if (_uiState.value.activeModelId != "paddleocr_mlkit") return
+        processRequest.cancel()
+        _uiState.update { state ->
+            state.copy(
+                textEdits = state.output.textLines.map { TextEditRegion(it.box, it.text) },
+                selectedTextIndex = state.output.textLines.indices.firstOrNull(),
+                output = state.output.copy(processedBitmap = null, statusSummary = "已还原原图及文字选区"),
+                isProcessing = false, errorMessage = null,
+            )
+        }
+    }
+
+    fun applyTextEdits() {
+        val state = _uiState.value
+        val source = state.originalBitmap ?: return
+        if (state.activeModelId != "paddleocr_mlkit" || state.isProcessing) return
+        val edits = state.textEdits.filter { it.modified }
+        if (edits.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "请先选中文字区域并修改文字，或清空以擦除") }
+            return
+        }
+        _uiState.update { it.copy(
+            isProcessing = true, errorMessage = null,
+            output = it.output.copy(processedBitmap = null),
+        ) }
+        processRequest.start(
+            work = { withContext(processingDispatcher) { TextEditProcessor.render(source, edits) } },
+            onError = { error ->
+                _uiState.update { it.copy(isProcessing = false, errorMessage = "改字失败：${error.localizedMessage}") }
+            },
+            onCancelled = ::stopProcessing,
+        ) { edited ->
+            _uiState.update { it.copy(
+                isProcessing = false,
+                output = it.output.copy(
+                    processedBitmap = edited,
+                    statusSummary = "已用本地扩散修补并重绘 ${edits.size} 处文字（复杂背景可能留痕）",
+                ),
+            ) }
+        }
     }
 
     fun triggerManualRun() {
@@ -327,7 +426,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onError = { reportError("执行失败", it) },
             onCancelled = ::stopProcessing,
         ) { result ->
-            _uiState.update { it.copy(isProcessing = false, output = result) }
+            _uiState.update { state ->
+                state.copy(
+                    isProcessing = false, output = result,
+                    textEdits = if (model.id == "paddleocr_mlkit") result.textLines.map { TextEditRegion(it.box, it.text) } else emptyList(),
+                    selectedTextIndex = if (model.id == "paddleocr_mlkit") result.textLines.indices.firstOrNull() else null,
+                )
+            }
         }
     }
 
@@ -652,6 +757,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun saveCurrentResult(): Boolean {
+        val state = _uiState.value
+        if (state.isProcessing || (state.activeModelId == "paddleocr_mlkit" &&
+                state.textEdits.any { it.modified } && state.output.processedBitmap == null)) return false
         val target = _uiState.value.output.processedBitmap ?: _uiState.value.originalBitmap ?: return false
         val prefix = _uiState.value.activeModelId ?: "edgevision"
         return ImagePipeline.saveToGallery(getApplication(), target, prefix)
