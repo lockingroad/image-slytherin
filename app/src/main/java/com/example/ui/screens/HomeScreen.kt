@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.ui.AppIcons
 import com.example.core.ui.EngineBadge
-import com.example.core.ui.FormatChip
 import com.example.data.EdgeModel
 import com.example.data.EngineType
 import com.example.data.ModelCategory
@@ -94,6 +93,7 @@ fun HomeScreen(
                     model.modelName.lowercase().contains(q) ||
                     model.artifactFile.lowercase().contains(q) ||
                     model.formatTag.lowercase().contains(q) ||
+                    model.implementation.lowercase().contains(q) ||
                     model.summary.lowercase().contains(q)
                 catMatch && favMatch && queryMatch
             }
@@ -127,7 +127,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${allModels.size} 款本地离线能力 · $mlKitCount 离线模型 · $hybridCount 协同算法 · 零网络依赖",
+                        text = "${allModels.size} 个工具 · $mlKitCount 个 ML Kit 入口 · $hybridCount 个混合入口",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -372,7 +372,7 @@ private fun ModelListCard(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = model.modelName,
+                    text = "参考：${model.modelName}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
@@ -380,7 +380,7 @@ private fun ModelListCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = model.summary,
+                    text = model.implementation,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -392,7 +392,6 @@ private fun ModelListCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     EngineBadge(engineType = model.engineType, darkTheme = darkTheme)
-                    FormatChip(text = model.formatTag.substringBefore(" /"))
                 }
             }
             Column(

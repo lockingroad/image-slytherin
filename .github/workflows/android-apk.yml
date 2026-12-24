@@ -56,14 +56,14 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Debug APK
+      - name: Run unit tests and build Debug APK
         shell: bash
         run: |
           if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x ./gradlew
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+            ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
           else
-            gradle :app:assembleDebug --no-daemon --stacktrace
+            gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
           fi
 
       - name: Upload Debug APK artifact

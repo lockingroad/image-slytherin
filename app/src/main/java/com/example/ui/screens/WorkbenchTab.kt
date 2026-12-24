@@ -52,11 +52,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.ui.AppIcons
-import com.example.core.ui.EngineBadge
 import com.example.core.ui.ImageLabCanvas
 import com.example.data.CanvasInteractionMode
 import com.example.data.EdgeModel
@@ -119,22 +117,25 @@ fun WorkbenchTab(
                 .testTag("workbench_canvas"),
         )
 
-        // Status & Engine Badge Strip
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            EngineBadge(engineType = model.engineType, darkTheme = uiState.darkTheme)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = uiState.errorMessage ?: output.statusSummary.ifEmpty { "就绪" },
+                text = when {
+                    uiState.errorMessage != null -> uiState.errorMessage
+                    uiState.isProcessing -> "处理中…"
+                    else -> output.statusSummary.ifEmpty { "就绪" }
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (uiState.errorMessage != null) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
             )
+            if (!uiState.isProcessing && uiState.errorMessage == null) {
+                output.visionSteps.forEach { step ->
+                    Text(step.description, style = MaterialTheme.typography.labelMedium)
+                }
+                if (output.visionSteps.isEmpty() && output.statusSummary.isNotEmpty()) {
+                    Text("本地算法", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
 
         // Reusable photo source strip (Photo Picker + 4 bundled sample photos)
@@ -267,7 +268,7 @@ fun WorkbenchTab(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "借助实机 ML Kit 分割掩膜防止背景墙体线条拉歪",
+                                    text = "按掩膜限制横向和纵向形变，边界取决于掩膜质量",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -366,7 +367,7 @@ fun WorkbenchTab(
                     modifier = Modifier.padding(14.dp),
                 ) {
                     Text(
-                        text = "对齐裁剪 ROI 预览（入库 ArcFace 前置）",
+                        text = "人脸区域裁剪预览（未对齐）",
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Row(

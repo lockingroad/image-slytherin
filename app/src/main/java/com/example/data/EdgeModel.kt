@@ -18,16 +18,16 @@ enum class ModelCategory(val label: String) {
 
 enum class EngineType(val label: String, val detailNote: String) {
     ML_KIT(
-        "本地离线模型",
-        "已内置离线推理模型（无需联网或远程下载），当前工作台直接在本地完成实机推理。"
+        "ML Kit",
+        "优先使用 ML Kit。本次结果与备用算法以工作台标注为准。"
     ),
     HYBRID(
-        "离线模型 + 算法",
-        "当前工作台结合内置离线检测/分割模型与本地实时图像处理算法协同执行，全程离线运行。"
+        "混合处理",
+        "本地像素处理，可结合 ML Kit 检测或分割。本次来源见工作台。"
     ),
     DSP(
-        "本地离线算法",
-        "全程本地离线实时像素/数学算法执行（零远程依赖）；详情页同步提供对应端侧模型的完整离线接入规范。"
+        "本地算法",
+        "使用本地像素或统计算法，不加载参考模型权重。"
     ),
 }
 
@@ -67,6 +67,7 @@ data class EdgeModel(
     val index: Int,
     val category: ModelCategory,
     val taskTitle: String,
+    val implementation: String,
     val modelName: String,
     val artifactFile: String,
     val summary: String,
@@ -119,7 +120,7 @@ data class PosePoint(
 data class DetectedObjectBox(
     val box: RectF,
     val label: String,
-    val confidence: Float,
+    val confidence: Float?,
     val trackingId: Int?,
 )
 
@@ -153,6 +154,16 @@ data class SimilarityMatch(
     val note: String,
 )
 
+enum class VisionOutcome(val label: String) {
+    SUCCESS("成功"), EMPTY("无结果"), FAILED("失败")
+}
+
+data class VisionStep(val engine: String, val outcome: VisionOutcome) {
+    val description: String get() = "$engine：${outcome.label}"
+}
+
+data class VisionResult<T>(val value: T, val steps: List<VisionStep>)
+
 data class WorkbenchOutput(
     val processedBitmap: Bitmap? = null,
     val overlayMaskBitmap: Bitmap? = null,
@@ -167,5 +178,5 @@ data class WorkbenchOutput(
     val statusSummary: String = "",
     val latencyMs: Long = 0L,
     val infoItems: List<Pair<String, String>> = emptyList(),
-    val isLiveMlKitUsed: Boolean = false,
+    val visionSteps: List<VisionStep> = emptyList(),
 )

@@ -527,6 +527,7 @@ object ImageProcessors {
     ): Bitmap {
         val w = src.width
         val h = src.height
+        if (lockBackground && subjectMask == null) return src.copy(Bitmap.Config.ARGB_8888, false)
         val srcPixels = IntArray(w * h)
         src.getPixels(srcPixels, 0, w, 0, 0, w, h)
         val out = IntArray(w * h)
@@ -543,7 +544,6 @@ object ImageProcessors {
             } else {
                 y.toFloat()
             }
-            val sy = srcYBase.roundToInt().coerceIn(0, h - 1)
 
             for (x in 0 until w) {
                 val idx = y * w + x
@@ -554,6 +554,7 @@ object ImageProcessors {
                 } else {
                     1f
                 }
+                val sy = (y + (srcYBase - y) * bgFactor).roundToInt().coerceIn(0, h - 1)
                 val shiftX = (x - w * 0.5f) * slimStrength * 0.28f * waistFalloff * radialFalloff * bgFactor
                 val sx = (x + shiftX).roundToInt().coerceIn(0, w - 1)
                 out[idx] = srcPixels[sy * w + sx]
@@ -573,54 +574,51 @@ object ImageProcessors {
         }
         val pixels = IntArray(w * h)
         src.getPixels(pixels, 0, w, 0, 0, w, h)
-        val maskPixels = IntArray(w * h)
-        scaledMask.getPixels(maskPixels, 0, w, 0, 0, w, h)
+        // Reuse mask storage as a FIFO. Seed every hole from the nearest known pixel
+        // before smoothing, so even a wide stroke cannot retain the original object.
+        val queue = IntArray(pixels.size)
+        scaledMask.getPixels(queue, 0, w, 0, 0, w, h)
         if (scaledMask !== maskBitmap) scaledMask.recycle()
-
-        val isMasked = BooleanArray(w * h)
-        var maskedCount = 0
-        val rBuf = FloatArray(w * h)
-        val gBuf = FloatArray(w * h)
-        val bBuf = FloatArray(w * h)
-        for (i in 0 until w * h) {
-            val c = pixels[i]
-            rBuf[i] = ((c shr 16) and 0xFF).toFloat()
-            gBuf[i] = ((c shr 8) and 0xFF).toFloat()
-            bBuf[i] = (c and 0xFF).toFloat()
-            val alpha = (maskPixels[i] ushr 24) and 0xFF
-            if (alpha > 20) {
-                isMasked[i] = true
-                maskedCount++
+        val unknown = BooleanArray(pixels.size) { (queue[it] ushr 24) > 20 }
+        var tail = 0
+        for (i in pixels.indices) {
+            if (!unknown[i]) queue[tail++] = i
+        }
+        require(tail > 0) { "请在涂抹区域外保留部分图像作为修补参考" }
+        val firstMasked = tail
+        fun fill(index: Int, color: Int) {
+            if (unknown[index]) {
+                unknown[index] = false
+                pixels[index] = color
+                queue[tail++] = index
             }
         }
-        if (maskedCount == 0) return src.copy(Bitmap.Config.ARGB_8888, false)
+        var head = 0
+        while (head < tail && tail < pixels.size) {
+            val i = queue[head++]
+            val x = i % w
+            if (x > 0) fill(i - 1, pixels[i])
+            if (x < w - 1) fill(i + 1, pixels[i])
+            if (i >= w) fill(i - w, pixels[i])
+            if (i < pixels.size - w) fill(i + w, pixels[i])
+        }
 
-        val steps = iterations.coerceIn(12, 48)
-        val rNext = rBuf.copyOf()
-        val gNext = gBuf.copyOf()
-        val bNext = bBuf.copyOf()
-        repeat(steps) {
-            for (y in 1 until h - 1) {
-                for (x in 1 until w - 1) {
-                    val i = y * w + x
-                    if (!isMasked[i]) continue
-                    rNext[i] = (rBuf[i - 1] + rBuf[i + 1] + rBuf[i - w] + rBuf[i + w]) * 0.25f
-                    gNext[i] = (gBuf[i - 1] + gBuf[i + 1] + gBuf[i - w] + gBuf[i + w]) * 0.25f
-                    bNext[i] = (bBuf[i - 1] + bBuf[i + 1] + bBuf[i - w] + bBuf[i + w]) * 0.25f
-                }
+        val next = IntArray(tail - firstMasked)
+        repeat(iterations.coerceIn(12, 48)) {
+            for (j in next.indices) {
+                val i = queue[firstMasked + j]
+                val x = i % w
+                val left = if (x > 0) pixels[i - 1] else pixels[i]
+                val right = if (x < w - 1) pixels[i + 1] else pixels[i]
+                val up = if (i >= w) pixels[i - w] else pixels[i]
+                val down = if (i < pixels.size - w) pixels[i + w] else pixels[i]
+                fun mean(shift: Int): Int = (((left ushr shift) and 255) + ((right ushr shift) and 255) +
+                    ((up ushr shift) and 255) + ((down ushr shift) and 255) + 2) / 4
+                next[j] = Color.argb(mean(24), mean(16), mean(8), mean(0))
             }
-            System.arraycopy(rNext, 0, rBuf, 0, rBuf.size)
-            System.arraycopy(gNext, 0, gBuf, 0, gBuf.size)
-            System.arraycopy(bNext, 0, bBuf, 0, bBuf.size)
+            for (j in next.indices) pixels[queue[firstMasked + j]] = next[j]
         }
-        val out = IntArray(w * h)
-        for (i in 0 until w * h) {
-            out[i] = (0xFF shl 24) or
-                (rBuf[i].roundToInt().coerceIn(0, 255) shl 16) or
-                (gBuf[i].roundToInt().coerceIn(0, 255) shl 8) or
-                bBuf[i].roundToInt().coerceIn(0, 255)
-        }
-        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
     // SAM 2.1 interactive point prompt preview: color-similarity region growing flood fill
@@ -746,7 +744,7 @@ object ImageProcessors {
         val h = sample.height
         val pixels = IntArray(w * h)
         sample.getPixels(pixels, 0, w, 0, 0, w, h)
-        sample.recycle()
+        if (sample !== src) sample.recycle()
 
         val luma = FloatArray(w * h)
         var sumLuma = 0f
@@ -820,7 +818,7 @@ object ImageProcessors {
         val small = Bitmap.createScaledBitmap(src, 32, 32, true)
         val pixels = IntArray(32 * 32)
         small.getPixels(pixels, 0, 32, 0, 0, 32, 32)
-        small.recycle()
+        if (small !== src) small.recycle()
         val vec = FloatArray(64)
         val hsv = FloatArray(3)
         for (i in pixels.indices) {
@@ -852,10 +850,10 @@ object ImageProcessors {
             for (i in qVec.indices) dot += qVec[i] * v[i]
             val sim = dot.coerceIn(0f, 1f)
             val note = when {
-                sim > 0.96f -> "高度一致 / 疑似重复图"
+                sim > 0.96f -> "颜色与空间统计高度相似"
                 sim > 0.78f -> "色调与光影结构相近"
                 sim > 0.58f -> "部分特征匹配"
-                else -> "语义场景差异明显"
+                else -> "颜色与空间统计差异明显"
             }
             SimilarityMatch(asset, sim, note)
         }.sortedByDescending { it.similarity }
@@ -895,6 +893,7 @@ object ImageProcessors {
         val small = Bitmap.createScaledBitmap(src, sw, sh, true)
         val pixels = IntArray(sw * sh)
         small.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+        if (small !== src) small.recycle()
         val r = (radius / 4).coerceIn(1, 5)
         val temp = IntArray(sw * sh)
         // 2-pass separable box blur
@@ -928,9 +927,9 @@ object ImageProcessors {
                 }
             }
         }
-        small.setPixels(pixels, 0, sw, 0, 0, sw, sh)
-        val res = Bitmap.createScaledBitmap(small, src.width, src.height, true)
-        small.recycle()
+        val blurred = Bitmap.createBitmap(pixels, sw, sh, Bitmap.Config.ARGB_8888)
+        val res = Bitmap.createScaledBitmap(blurred, src.width, src.height, true)
+        if (res !== blurred) blurred.recycle()
         return res
     }
 }

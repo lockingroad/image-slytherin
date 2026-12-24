@@ -12,6 +12,9 @@ import com.example.data.DetectedPoseData
 import com.example.data.PosePoint
 import com.example.data.RecognizedBarcode
 import com.example.data.RecognizedTextLine
+import com.example.data.VisionOutcome
+import com.example.data.VisionResult
+import com.example.data.VisionStep
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
@@ -28,22 +31,53 @@ import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.tasks.await
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
-/**
- * 100% local offline bundled ML Kit vision engine — all 6 models (Face, Selfie Segmentation,
- * 33-pt Pose, Multi-Object, Chinese+English OCR, Barcode/QR) are packaged directly in the APK
- * with zero remote downloads and zero network access.
- */
-object MlKitVisionEngine {
+internal suspend fun <T> runVision(
+    engine: String,
+    empty: T,
+    isEmpty: (T) -> Boolean,
+    infer: suspend () -> T,
+): VisionResult<T> {
+    currentCoroutineContext().ensureActive()
+    try {
+        val value = infer()
+        currentCoroutineContext().ensureActive()
+        val outcome = if (isEmpty(value)) VisionOutcome.EMPTY else VisionOutcome.SUCCESS
+        return VisionResult(if (outcome == VisionOutcome.EMPTY) empty else value, listOf(VisionStep(engine, outcome)))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("VisionEngine", "$engine failed", e)
+    } catch (e: LinkageError) {
+        Log.w("VisionEngine", "$engine unavailable", e)
+    }
+    currentCoroutineContext().ensureActive()
+    return VisionResult(empty, listOf(VisionStep(engine, VisionOutcome.FAILED)))
+}
 
-    private const val TAG = "MlKitVisionEngine"
+internal suspend fun <T> VisionResult<T>.orFallback(
+    onlyOnFailure: Boolean = false,
+    fallback: suspend () -> VisionResult<T>,
+): VisionResult<T> {
+    val outcome = steps.last().outcome
+    if (outcome == VisionOutcome.SUCCESS || (onlyOnFailure && outcome == VisionOutcome.EMPTY)) return this
+    currentCoroutineContext().ensureActive()
+    val alternative = fallback()
+    return VisionResult(alternative.value, steps + alternative.steps)
+}
+
+internal fun isEmptyMask(mask: FloatArray?): Boolean = mask == null || mask.none { it > 0.5f }
+
+object MlKitVisionEngine {
 
     private val fastFaceOptions = FaceDetectorOptions.Builder()
         .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
@@ -105,307 +139,248 @@ object MlKitVisionEngine {
     suspend fun detectFaces(
         bitmap: Bitmap,
         withContours: Boolean,
-        cropAlignedRoi: Boolean = false,
-    ): List<DetectedFaceBox> {
-        val mlKitFaces = try {
-            val detector = FaceDetection.getClient(if (withContours) contourFaceOptions else fastFaceOptions)
-            val input = InputImage.fromBitmap(bitmap, 0)
-            val w = bitmap.width.toFloat()
-            val h = bitmap.height.toFloat()
-            suspendCancellableCoroutine<List<DetectedFaceBox>?> { cont ->
-                detector.process(input)
-                    .addOnSuccessListener { faces ->
-                        val mapped = faces.map { face ->
-                            val rect = RectF(
-                                (face.boundingBox.left / w).coerceIn(0f, 1f),
-                                (face.boundingBox.top / h).coerceIn(0f, 1f),
-                                (face.boundingBox.right / w).coerceIn(0f, 1f),
-                                (face.boundingBox.bottom / h).coerceIn(0f, 1f),
-                            )
-                            val landmarks = listOfNotNull(
-                                FaceLandmark.LEFT_EYE to "左眼",
-                                FaceLandmark.RIGHT_EYE to "右眼",
-                                FaceLandmark.NOSE_BASE to "鼻尖",
-                                FaceLandmark.LEFT_CHEEK to "左颊",
-                                FaceLandmark.RIGHT_CHEEK to "右颊",
-                                FaceLandmark.MOUTH_LEFT to "嘴角L",
-                                FaceLandmark.MOUTH_RIGHT to "嘴角R",
-                                FaceLandmark.MOUTH_BOTTOM to "下唇",
-                            ).mapNotNull { (type, label) ->
-                                face.getLandmark(type)?.position?.let { pt ->
-                                    label to PointF(pt.x / w, pt.y / h)
-                                }
-                            }
-
-                            val contours = if (withContours) {
-                                listOf(
-                                    FaceContour.FACE to "FACE",
-                                    FaceContour.LEFT_EYEBROW_TOP to "LEFT_BROW",
-                                    FaceContour.RIGHT_EYEBROW_TOP to "RIGHT_BROW",
-                                    FaceContour.LEFT_EYE to "LEFT_EYE",
-                                    FaceContour.RIGHT_EYE to "RIGHT_EYE",
-                                    FaceContour.UPPER_LIP_TOP to "UPPER_LIP",
-                                    FaceContour.LOWER_LIP_BOTTOM to "LOWER_LIP",
-                                    FaceContour.NOSE_BRIDGE to "NOSE_BRIDGE",
-                                    FaceContour.NOSE_BOTTOM to "NOSE_BOTTOM",
-                                ).mapNotNull { (type, label) ->
-                                    face.getContour(type)?.points?.takeIf { it.isNotEmpty() }?.let { pts ->
-                                        label to pts.map { PointF(it.x / w, it.y / h) }
-                                    }
-                                }
-                            } else emptyList()
-
-                            val crop = if (cropAlignedRoi) {
-                                ImagePipeline.cropFaceRoi(bitmap, rect.left, rect.top, rect.right, rect.bottom)
-                            } else null
-
-                            DetectedFaceBox(
-                                box = rect,
-                                landmarks = landmarks,
-                                contours = contours,
-                                smileProb = face.smilingProbability,
-                                leftEyeOpenProb = face.leftEyeOpenProbability,
-                                rightEyeOpenProb = face.rightEyeOpenProbability,
-                                headEulerY = face.headEulerAngleY,
-                                headEulerZ = face.headEulerAngleZ,
-                                trackingId = face.trackingId,
-                                cropBitmap = crop,
-                            )
-                        }
-                        detector.close()
-                        cont.resume(mapped)
-                    }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "Offline ML Kit face detection failed, falling back to Android FaceDetector", e)
-                        detector.close()
-                        cont.resume(null)
-                    }
+        cropRoi: Boolean = false,
+    ): VisionResult<List<DetectedFaceBox>> = runVision<List<DetectedFaceBox>>(
+        "ML Kit 人脸检测", emptyList(), { it.isEmpty() },
+    ) {
+        val faces = FaceDetection.getClient(if (withContours) contourFaceOptions else fastFaceOptions).use {
+            it.process(InputImage.fromBitmap(bitmap, 0)).await()
+        }
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        faces.map { face ->
+            val rect = RectF(
+                (face.boundingBox.left / w).coerceIn(0f, 1f),
+                (face.boundingBox.top / h).coerceIn(0f, 1f),
+                (face.boundingBox.right / w).coerceIn(0f, 1f),
+                (face.boundingBox.bottom / h).coerceIn(0f, 1f),
+            )
+            val landmarks = listOfNotNull(
+                FaceLandmark.LEFT_EYE to "左眼",
+                FaceLandmark.RIGHT_EYE to "右眼",
+                FaceLandmark.NOSE_BASE to "鼻尖",
+                FaceLandmark.LEFT_CHEEK to "左颊",
+                FaceLandmark.RIGHT_CHEEK to "右颊",
+                FaceLandmark.MOUTH_LEFT to "嘴角L",
+                FaceLandmark.MOUTH_RIGHT to "嘴角R",
+                FaceLandmark.MOUTH_BOTTOM to "下唇",
+            ).mapNotNull { (type, label) ->
+                face.getLandmark(type)?.position?.let { pt ->
+                    label to PointF(pt.x / w, pt.y / h)
+                }
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Offline ML Kit face detection unavailable, falling back to Android FaceDetector", e)
-            null
-        }
 
-        if (mlKitFaces != null && mlKitFaces.isNotEmpty()) {
-            return mlKitFaces
+            val contours = if (withContours) {
+                listOf(
+                    FaceContour.FACE to "FACE",
+                    FaceContour.LEFT_EYEBROW_TOP to "LEFT_BROW",
+                    FaceContour.RIGHT_EYEBROW_TOP to "RIGHT_BROW",
+                    FaceContour.LEFT_EYE to "LEFT_EYE",
+                    FaceContour.RIGHT_EYE to "RIGHT_EYE",
+                    FaceContour.UPPER_LIP_TOP to "UPPER_LIP",
+                    FaceContour.LOWER_LIP_BOTTOM to "LOWER_LIP",
+                    FaceContour.NOSE_BRIDGE to "NOSE_BRIDGE",
+                    FaceContour.NOSE_BOTTOM to "NOSE_BOTTOM",
+                ).mapNotNull { (type, label) ->
+                    face.getContour(type)?.points?.takeIf { it.isNotEmpty() }?.let { pts ->
+                        label to pts.map { PointF(it.x / w, it.y / h) }
+                    }
+                }
+            } else emptyList()
+
+            val crop = if (cropRoi) {
+                ImagePipeline.cropFaceRoi(bitmap, rect.left, rect.top, rect.right, rect.bottom)
+            } else null
+
+            DetectedFaceBox(
+                box = rect,
+                landmarks = landmarks,
+                contours = contours,
+                smileProb = face.smilingProbability,
+                leftEyeOpenProb = face.leftEyeOpenProbability,
+                rightEyeOpenProb = face.rightEyeOpenProbability,
+                headEulerY = face.headEulerAngleY,
+                headEulerZ = face.headEulerAngleZ,
+                trackingId = face.trackingId,
+                cropBitmap = crop,
+            )
         }
-        val sdkFaces = detectFacesWithAndroidSdk(bitmap, withContours, cropAlignedRoi)
-        return if (sdkFaces.isNotEmpty()) sdkFaces else (mlKitFaces ?: emptyList())
+    }.orFallback {
+        runVision("备用 Android FaceDetector（关键点与轮廓为估算）", emptyList(), { it.isEmpty() }) {
+            detectFacesWithAndroidSdk(bitmap, withContours, cropRoi)
+        }
     }
 
     private fun detectFacesWithAndroidSdk(
         bitmap: Bitmap,
         withContours: Boolean,
-        cropAlignedRoi: Boolean,
+        cropRoi: Boolean,
     ): List<DetectedFaceBox> {
-        return try {
-            val evenW = (bitmap.width / 2) * 2
-            val evenH = (bitmap.height / 2) * 2
-            if (evenW < 32 || evenH < 32) return emptyList()
-            val rgb565 = Bitmap.createBitmap(evenW, evenH, Bitmap.Config.RGB_565)
-            Canvas(rgb565).drawBitmap(bitmap, 0f, 0f, null)
-            val maxFaces = 5
-            val results = arrayOfNulls<AndroidFaceDetector.Face>(maxFaces)
-            val count = AndroidFaceDetector(evenW, evenH, maxFaces).findFaces(rgb565, results)
+        val evenW = (bitmap.width / 2) * 2
+        val evenH = (bitmap.height / 2) * 2
+        if (evenW < 32 || evenH < 32) return emptyList()
+        val rgb565 = Bitmap.createBitmap(evenW, evenH, Bitmap.Config.RGB_565)
+        Canvas(rgb565).drawBitmap(bitmap, 0f, 0f, null)
+        val maxFaces = 5
+        val results = arrayOfNulls<AndroidFaceDetector.Face>(maxFaces)
+        val count = try {
+            AndroidFaceDetector(evenW, evenH, maxFaces).findFaces(rgb565, results)
+        } finally {
             rgb565.recycle()
-            if (count <= 0) return emptyList()
+        }
+        if (count <= 0) return emptyList()
 
-            val w = bitmap.width.toFloat()
-            val h = bitmap.height.toFloat()
-            (0 until count).mapNotNull { i ->
-                val f = results[i] ?: return@mapNotNull null
-                val mid = PointF()
-                f.getMidPoint(mid)
-                val eyeDist = f.eyesDistance().coerceAtLeast(16f)
-                val halfW = eyeDist * 1.25f
-                val topY = mid.y - eyeDist * 1.15f
-                val bottomY = mid.y + eyeDist * 1.65f
-                val rect = RectF(
-                    ((mid.x - halfW) / w).coerceIn(0f, 1f),
-                    (topY / h).coerceIn(0f, 1f),
-                    ((mid.x + halfW) / w).coerceIn(0f, 1f),
-                    (bottomY / h).coerceIn(0f, 1f),
-                )
-                val leftEye = PointF(((mid.x - eyeDist * 0.5f) / w).coerceIn(0f, 1f), (mid.y / h).coerceIn(0f, 1f))
-                val rightEye = PointF(((mid.x + eyeDist * 0.5f) / w).coerceIn(0f, 1f), (mid.y / h).coerceIn(0f, 1f))
-                val nose = PointF((mid.x / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 0.52f) / h).coerceIn(0f, 1f))
-                val mouthL = PointF(((mid.x - eyeDist * 0.42f) / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 1.02f) / h).coerceIn(0f, 1f))
-                val mouthR = PointF(((mid.x + eyeDist * 0.42f) / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 1.02f) / h).coerceIn(0f, 1f))
-                val mouthB = PointF((mid.x / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 1.16f) / h).coerceIn(0f, 1f))
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        return (0 until count).mapNotNull { i ->
+            val f = results[i] ?: return@mapNotNull null
+            val mid = PointF()
+            f.getMidPoint(mid)
+            val eyeDist = f.eyesDistance().coerceAtLeast(16f)
+            val halfW = eyeDist * 1.25f
+            val topY = mid.y - eyeDist * 1.15f
+            val bottomY = mid.y + eyeDist * 1.65f
+            val rect = RectF(
+                ((mid.x - halfW) / w).coerceIn(0f, 1f),
+                (topY / h).coerceIn(0f, 1f),
+                ((mid.x + halfW) / w).coerceIn(0f, 1f),
+                (bottomY / h).coerceIn(0f, 1f),
+            )
+            val leftEye = PointF(((mid.x - eyeDist * 0.5f) / w).coerceIn(0f, 1f), (mid.y / h).coerceIn(0f, 1f))
+            val rightEye = PointF(((mid.x + eyeDist * 0.5f) / w).coerceIn(0f, 1f), (mid.y / h).coerceIn(0f, 1f))
+            val nose = PointF((mid.x / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 0.52f) / h).coerceIn(0f, 1f))
+            val mouthL = PointF(((mid.x - eyeDist * 0.42f) / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 1.02f) / h).coerceIn(0f, 1f))
+            val mouthR = PointF(((mid.x + eyeDist * 0.42f) / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 1.02f) / h).coerceIn(0f, 1f))
+            val mouthB = PointF((mid.x / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 1.16f) / h).coerceIn(0f, 1f))
 
-                val landmarks = listOf(
-                    "左眼" to leftEye,
-                    "右眼" to rightEye,
-                    "鼻尖" to nose,
-                    "嘴角L" to mouthL,
-                    "嘴角R" to mouthR,
-                    "下唇" to mouthB,
-                )
-                val contours = if (withContours) {
-                    val oval = (0 until 16).map { idx ->
-                        val ang = idx * (2.0 * Math.PI / 16.0)
-                        val cx = rect.centerX()
-                        val cy = rect.centerY()
-                        PointF(
-                            (cx + kotlin.math.cos(ang).toFloat() * rect.width() * 0.48f).coerceIn(0f, 1f),
-                            (cy + kotlin.math.sin(ang).toFloat() * rect.height() * 0.48f).coerceIn(0f, 1f),
-                        )
-                    }
-                    val lip = listOf(
-                        mouthL,
-                        PointF((mid.x / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 0.94f) / h).coerceIn(0f, 1f)),
-                        mouthR,
-                        mouthB,
+            val landmarks = listOf(
+                "左眼" to leftEye,
+                "右眼" to rightEye,
+                "鼻尖" to nose,
+                "嘴角L" to mouthL,
+                "嘴角R" to mouthR,
+                "下唇" to mouthB,
+            )
+            val contours = if (withContours) {
+                val oval = (0 until 16).map { idx ->
+                    val ang = idx * (2.0 * Math.PI / 16.0)
+                    val cx = rect.centerX()
+                    val cy = rect.centerY()
+                    PointF(
+                        (cx + kotlin.math.cos(ang).toFloat() * rect.width() * 0.48f).coerceIn(0f, 1f),
+                        (cy + kotlin.math.sin(ang).toFloat() * rect.height() * 0.48f).coerceIn(0f, 1f),
                     )
-                    listOf("FACE" to oval, "UPPER_LIP" to lip)
-                } else emptyList()
-
-                val crop = if (cropAlignedRoi) {
-                    ImagePipeline.cropFaceRoi(bitmap, rect.left, rect.top, rect.right, rect.bottom)
-                } else null
-
-                DetectedFaceBox(
-                    box = rect,
-                    landmarks = landmarks,
-                    contours = contours,
-                    smileProb = null,
-                    leftEyeOpenProb = null,
-                    rightEyeOpenProb = null,
-                    headEulerY = f.pose(AndroidFaceDetector.Face.EULER_Y),
-                    headEulerZ = f.pose(AndroidFaceDetector.Face.EULER_Z),
-                    trackingId = i + 1,
-                    cropBitmap = crop,
+                }
+                val lip = listOf(
+                    mouthL,
+                    PointF((mid.x / w).coerceIn(0f, 1f), ((mid.y + eyeDist * 0.94f) / h).coerceIn(0f, 1f)),
+                    mouthR,
+                    mouthB,
                 )
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Android SDK FaceDetector fallback failed", e)
-            emptyList()
+                listOf("FACE" to oval, "UPPER_LIP" to lip)
+            } else emptyList()
+
+            val crop = if (cropRoi) {
+                ImagePipeline.cropFaceRoi(bitmap, rect.left, rect.top, rect.right, rect.bottom)
+            } else null
+
+            DetectedFaceBox(
+                box = rect,
+                landmarks = landmarks,
+                contours = contours,
+                smileProb = null,
+                leftEyeOpenProb = null,
+                rightEyeOpenProb = null,
+                headEulerY = f.pose(AndroidFaceDetector.Face.EULER_Y),
+                headEulerZ = f.pose(AndroidFaceDetector.Face.EULER_Z),
+                trackingId = i + 1,
+                cropBitmap = crop,
+            )
         }
     }
 
-    suspend fun segmentSelfie(bitmap: Bitmap): FloatArray {
-        val mlKitMask = try {
-            val segmenter = Segmentation.getClient(selfieOptions)
-            val input = InputImage.fromBitmap(bitmap, 0)
-            suspendCancellableCoroutine<FloatArray?> { cont ->
-                segmenter.process(input)
-                    .addOnSuccessListener { mask ->
-                        val buffer = mask.buffer
-                        buffer.rewind()
-                        val mw = mask.width
-                        val mh = mask.height
-                        val lowRes = FloatArray(mw * mh)
-                        for (i in lowRes.indices) {
-                            lowRes[i] = buffer.float.coerceIn(0f, 1f)
-                        }
-                        val full = if (mw == bitmap.width && mh == bitmap.height) {
-                            lowRes
-                        } else {
-                            val out = FloatArray(bitmap.width * bitmap.height)
-                            for (y in 0 until bitmap.height) {
-                                val sy = (y * mh / bitmap.height).coerceIn(0, mh - 1)
-                                for (x in 0 until bitmap.width) {
-                                    val sx = (x * mw / bitmap.width).coerceIn(0, mw - 1)
-                                    out[y * bitmap.width + x] = lowRes[sy * mw + sx]
-                                }
-                            }
-                            out
-                        }
-                        segmenter.close()
-                        cont.resume(full)
-                    }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "Offline ML Kit selfie segmentation failed, using local fallback", e)
-                        segmenter.close()
-                        cont.resume(null)
-                    }
+    suspend fun segmentSelfie(bitmap: Bitmap): VisionResult<FloatArray?> = runVision<FloatArray?>(
+        "ML Kit 人像分割", null, ::isEmptyMask,
+    ) {
+        Segmentation.getClient(selfieOptions).use { segmenter ->
+            val mask = segmenter.process(InputImage.fromBitmap(bitmap, 0)).await()
+            val buffer = mask.buffer
+            buffer.rewind()
+            val mw = mask.width
+            val mh = mask.height
+            val lowRes = FloatArray(mw * mh)
+            for (i in lowRes.indices) {
+                lowRes[i] = buffer.float.coerceIn(0f, 1f)
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Offline ML Kit selfie segmentation unavailable, using local fallback", e)
-            null
+            if (mw == bitmap.width && mh == bitmap.height) {
+                lowRes
+            } else {
+                val out = FloatArray(bitmap.width * bitmap.height)
+                for (y in 0 until bitmap.height) {
+                    val sy = (y * mh / bitmap.height).coerceIn(0, mh - 1)
+                    for (x in 0 until bitmap.width) {
+                        val sx = (x * mw / bitmap.width).coerceIn(0, mw - 1)
+                        out[y * bitmap.width + x] = lowRes[sy * mw + sx]
+                    }
+                }
+                out
+            }
         }
-        return mlKitMask ?: estimateSubjectMaskHeuristic(bitmap)
     }
 
-    suspend fun detectPose(bitmap: Bitmap): DetectedPoseData? {
-        val mlKitPose = try {
-            val detector = PoseDetection.getClient(poseOptions)
-            val input = InputImage.fromBitmap(bitmap, 0)
-            val w = bitmap.width.toFloat()
-            val h = bitmap.height.toFloat()
-            suspendCancellableCoroutine<DetectedPoseData?> { cont ->
-                detector.process(input)
-                    .addOnSuccessListener { pose ->
-                        val landmarks = pose.allPoseLandmarks
-                        if (landmarks.isEmpty()) {
-                            detector.close()
-                            cont.resume(null)
-                            return@addOnSuccessListener
-                        }
-                        val points = landmarks.map { lm ->
-                            PosePoint(
-                                type = lm.landmarkType,
-                                x = (lm.position.x / w).coerceIn(0f, 1f),
-                                y = (lm.position.y / h).coerceIn(0f, 1f),
-                                likelihood = lm.inFrameLikelihood,
-                            )
-                        }
-                        detector.close()
-                        cont.resume(DetectedPoseData(points = points, bones = poseBonePairs))
-                    }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "Offline ML Kit pose detection failed", e)
-                        detector.close()
-                        cont.resume(null)
-                    }
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Offline ML Kit pose detection unavailable", e)
-            null
-        }
-        return mlKitPose
+    internal suspend fun estimateMask(bitmap: Bitmap) = runVision<FloatArray?>(
+        "备用启发式掩膜（非人像识别）", null, ::isEmptyMask,
+    ) {
+        estimateSubjectMaskHeuristic(bitmap)
     }
 
-    suspend fun detectObjects(bitmap: Bitmap): List<DetectedObjectBox> {
-        val mlKitObjects = try {
-            val detector = ObjectDetection.getClient(objectOptions)
-            val input = InputImage.fromBitmap(bitmap, 0)
-            val w = bitmap.width.toFloat()
-            val h = bitmap.height.toFloat()
-            suspendCancellableCoroutine<List<DetectedObjectBox>?> { cont ->
-                detector.process(input)
-                    .addOnSuccessListener { list ->
-                        val mapped = list.map { obj ->
-                            val topLabel = obj.labels.maxByOrNull { it.confidence }
-                            DetectedObjectBox(
-                                box = RectF(
-                                    (obj.boundingBox.left / w).coerceIn(0f, 1f),
-                                    (obj.boundingBox.top / h).coerceIn(0f, 1f),
-                                    (obj.boundingBox.right / w).coerceIn(0f, 1f),
-                                    (obj.boundingBox.bottom / h).coerceIn(0f, 1f),
-                                ),
-                                label = topLabel?.text ?: "主体目标",
-                                confidence = topLabel?.confidence ?: 0.78f,
-                                trackingId = obj.trackingId,
-                            )
-                        }
-                        detector.close()
-                        cont.resume(mapped)
-                    }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "Offline ML Kit object detection failed, using local saliency fallback", e)
-                        detector.close()
-                        cont.resume(null)
-                    }
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Offline ML Kit object detection unavailable, using local saliency fallback", e)
-            null
+    suspend fun detectPose(bitmap: Bitmap): VisionResult<DetectedPoseData?> = runVision(
+        "ML Kit 姿态检测", null, { it == null },
+    ) {
+        val pose = PoseDetection.getClient(poseOptions).use {
+            it.process(InputImage.fromBitmap(bitmap, 0)).await()
         }
-        if (mlKitObjects != null && mlKitObjects.isNotEmpty()) {
-            return mlKitObjects
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        val landmarks = pose.allPoseLandmarks
+        if (landmarks.isEmpty()) return@runVision null
+        val points = landmarks.map { lm ->
+            PosePoint(
+                type = lm.landmarkType,
+                x = (lm.position.x / w).coerceIn(0f, 1f),
+                y = (lm.position.y / h).coerceIn(0f, 1f),
+                likelihood = lm.inFrameLikelihood,
+            )
         }
-        return detectObjectsHeuristic(bitmap)
+        DetectedPoseData(points = points, bones = poseBonePairs)
+    }
+
+    suspend fun detectObjects(bitmap: Bitmap): VisionResult<List<DetectedObjectBox>> = runVision<List<DetectedObjectBox>>(
+        "ML Kit 目标检测", emptyList(), { it.isEmpty() },
+    ) {
+        val list = ObjectDetection.getClient(objectOptions).use {
+            it.process(InputImage.fromBitmap(bitmap, 0)).await()
+        }
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        list.map { obj ->
+            val topLabel = obj.labels.maxByOrNull { it.confidence }
+            DetectedObjectBox(
+                box = RectF(
+                    (obj.boundingBox.left / w).coerceIn(0f, 1f),
+                    (obj.boundingBox.top / h).coerceIn(0f, 1f),
+                    (obj.boundingBox.right / w).coerceIn(0f, 1f),
+                    (obj.boundingBox.bottom / h).coerceIn(0f, 1f),
+                ),
+                label = topLabel?.text ?: "主体目标",
+                confidence = topLabel?.confidence,
+                trackingId = obj.trackingId,
+            )
+        }
+    }.orFallback {
+        runVision("备用启发式显著区域", emptyList(), { it.isEmpty() }) {
+            detectObjectsHeuristic(bitmap)
+        }
     }
 
     private fun estimateSubjectMaskHeuristic(bitmap: Bitmap): FloatArray {
@@ -434,13 +409,13 @@ object MlKitVisionEngine {
                 val colorDiff = (abs(((c shr 16) and 0xFF) - br) +
                     abs(((c shr 8) and 0xFF) - bg) +
                     abs((c and 0xFF) - bb)) / 420f
-                out[y * w + x] = (centerPrior * 0.58f + colorDiff.coerceIn(0f, 1f) * 0.55f).coerceIn(0f, 1f)
+                out[y * w + x] = (centerPrior * 0.45f + colorDiff.coerceIn(0f, 1f) * 0.55f).coerceIn(0f, 1f)
             }
         }
         return out
     }
 
-    private fun detectObjectsHeuristic(bitmap: Bitmap): List<DetectedObjectBox> {
+    internal fun detectObjectsHeuristic(bitmap: Bitmap): List<DetectedObjectBox> {
         val mask = estimateSubjectMaskHeuristic(bitmap)
         val w = bitmap.width
         val h = bitmap.height
@@ -463,81 +438,55 @@ object MlKitVisionEngine {
                     (maxX.toFloat() / w).coerceIn(0f, 1f),
                     (maxY.toFloat() / h).coerceIn(0f, 1f),
                 ),
-                label = "显著主体区域",
-                confidence = 0.84f,
-                trackingId = 1,
+                label = "估算显著区域",
+                confidence = null,
+                trackingId = null,
             )
         )
     }
 
-    suspend fun recognizeText(bitmap: Bitmap): List<RecognizedTextLine> {
-        return try {
-            val input = InputImage.fromBitmap(bitmap, 0)
-            val w = bitmap.width.toFloat()
-            val h = bitmap.height.toFloat()
-            suspendCancellableCoroutine { cont ->
-                chineseTextRecognizer.process(input)
-                    .addOnSuccessListener { result ->
-                        val lines = result.textBlocks.flatMap { block ->
-                            block.lines.mapNotNull { line ->
-                                val box = line.boundingBox ?: return@mapNotNull null
-                                RecognizedTextLine(
-                                    text = line.text,
-                                    box = RectF(
-                                        (box.left / w).coerceIn(0f, 1f),
-                                        (box.top / h).coerceIn(0f, 1f),
-                                        (box.right / w).coerceIn(0f, 1f),
-                                        (box.bottom / h).coerceIn(0f, 1f),
-                                    ),
-                                    confidence = line.confidence,
-                                )
-                            }
-                        }
-                        cont.resume(lines)
-                    }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "Offline ML Kit OCR failed", e)
-                        cont.resume(emptyList())
-                    }
+    suspend fun recognizeText(bitmap: Bitmap): VisionResult<List<RecognizedTextLine>> = runVision(
+        "ML Kit 文字识别", emptyList(), { it.isEmpty() },
+    ) {
+        val result = chineseTextRecognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        result.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                val box = line.boundingBox ?: return@mapNotNull null
+                RecognizedTextLine(
+                    text = line.text,
+                    box = RectF(
+                        (box.left / w).coerceIn(0f, 1f),
+                        (box.top / h).coerceIn(0f, 1f),
+                        (box.right / w).coerceIn(0f, 1f),
+                        (box.bottom / h).coerceIn(0f, 1f),
+                    ),
+                    confidence = line.confidence,
+                )
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Offline ML Kit OCR unavailable", e)
-            emptyList()
         }
     }
 
-    suspend fun scanBarcodes(bitmap: Bitmap): List<RecognizedBarcode> {
-        return try {
-            val input = InputImage.fromBitmap(bitmap, 0)
-            val w = bitmap.width.toFloat()
-            val h = bitmap.height.toFloat()
-            suspendCancellableCoroutine { cont ->
-                barcodeScanner.process(input)
-                    .addOnSuccessListener { codes ->
-                        val mapped = codes.mapNotNull { code ->
-                            val box = code.boundingBox ?: return@mapNotNull null
-                            val value = code.rawValue ?: code.displayValue ?: return@mapNotNull null
-                            RecognizedBarcode(
-                                rawValue = value,
-                                formatLabel = formatBarcodeType(code.format),
-                                box = RectF(
-                                    (box.left / w).coerceIn(0f, 1f),
-                                    (box.top / h).coerceIn(0f, 1f),
-                                    (box.right / w).coerceIn(0f, 1f),
-                                    (box.bottom / h).coerceIn(0f, 1f),
-                                ),
-                            )
-                        }
-                        cont.resume(mapped)
-                    }
-                    .addOnFailureListener { e ->
-                        Log.w(TAG, "Offline ML Kit barcode scan failed", e)
-                        cont.resume(emptyList())
-                    }
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Offline ML Kit barcode scan unavailable", e)
-            emptyList()
+    suspend fun scanBarcodes(bitmap: Bitmap): VisionResult<List<RecognizedBarcode>> = runVision(
+        "ML Kit 条码扫描", emptyList(), { it.isEmpty() },
+    ) {
+        val codes = barcodeScanner.process(InputImage.fromBitmap(bitmap, 0)).await()
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        codes.mapNotNull { code ->
+            val box = code.boundingBox ?: return@mapNotNull null
+            val value = code.rawValue ?: code.displayValue ?: return@mapNotNull null
+            RecognizedBarcode(
+                rawValue = value,
+                formatLabel = formatBarcodeType(code.format),
+                box = RectF(
+                    (box.left / w).coerceIn(0f, 1f),
+                    (box.top / h).coerceIn(0f, 1f),
+                    (box.right / w).coerceIn(0f, 1f),
+                    (box.bottom / h).coerceIn(0f, 1f),
+                ),
+            )
         }
     }
 
