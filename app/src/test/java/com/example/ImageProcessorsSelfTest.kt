@@ -15,6 +15,7 @@ import com.example.data.EdgeModelCatalog
 import com.example.data.SampleAsset
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -157,11 +158,76 @@ class ImageProcessorsSelfTest {
     }
 
     @Test
+    fun background_lock_scales_both_axes_and_preserves_every_background_pixel() {
+        val w = 96
+        val pixels = IntArray(w * w) { Color.rgb(it % w, it / w, 50) }
+        val src = Bitmap.createBitmap(pixels, w, w, Bitmap.Config.ARGB_8888)
+        val zero = FloatArray(pixels.size)
+        val half = FloatArray(pixels.size) { if (it % w < w / 2) 1f else 0f }
+        for ((slim, leg) in listOf(0.8f to 0f, 0f to 0.8f, 0.8f to 0.8f)) {
+            fun warp(mask: FloatArray?, lock: Boolean) = ImageProcessors.applyBodyWarp(src, slim, leg, mask, lock)
+            assertTrue(src.sameAs(warp(zero, true)))
+            assertTrue(src.sameAs(warp(null, true)))
+            val free = warp(zero, false)
+            val locked = warp(half, true)
+            assertFalse(src.sameAs(locked))
+            assertFalse(free.sameAs(locked))
+            for (i in pixels.indices) {
+                val expected = if (half[i] == 0f) pixels[i] else free.getPixel(i % w, i / w)
+                assertEquals(expected, locked.getPixel(i % w, i / w))
+            }
+        }
+    }
+
+    @Test
+    fun immutable_same_size_inputs_remain_readable() {
+        for (size in listOf(160, 32, 8)) {
+            val src = createSyntheticTestBitmap(size, size).copy(Bitmap.Config.ARGB_8888, false)
+            val before = src.copy(Bitmap.Config.ARGB_8888, false)
+            when (size) {
+                160 -> ImageProcessors.analyzeImageQuality(src)
+                32 -> ImageProcessors.computeFeatureVector(src)
+                8 -> ImageProcessors.applySegmentationComposite(src, FloatArray(64), "bokeh", 0.3f)
+            }
+            assertFalse(src.isRecycled)
+            assertEquals(before.getPixel(0, 0), src.getPixel(0, 0))
+            assertTrue(src.sameAs(before))
+        }
+    }
+
+    @Test
+    fun inpainting_fills_wide_strokes_to_the_edge_without_changing_unmasked_pixels() {
+        val w = 128
+        val region = IntArray(w * w) { if (it % w >= 16 && it / w in 16..111) Color.WHITE else Color.TRANSPARENT }
+        val pixels = IntArray(w * w) { if (region[it] == Color.WHITE) Color.BLACK else Color.WHITE }
+        pixels[0] = Color.TRANSPARENT
+        val mask = Bitmap.createBitmap(region, w, w, Bitmap.Config.ARGB_8888)
+        val src = Bitmap.createBitmap(pixels, w, w, Bitmap.Config.ARGB_8888)
+        assertEquals(Color.BLACK, src.getPixel(64, 64))
+        assertEquals(Color.WHITE, mask.getPixel(64, 64))
+        val result = ImageProcessors.applyInpainting(src, mask, 12)
+        for (y in 0 until w) for (x in 0 until w) {
+            val i = y * w + x
+            assertEquals(pixels[i], src.getPixel(x, y))
+            assertEquals(region[i], mask.getPixel(x, y))
+            assertEquals(if (i == 0) Color.TRANSPARENT else Color.WHITE, result.getPixel(x, y))
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun inpainting_rejects_a_fully_masked_image() {
+        val mask = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        mask.eraseColor(Color.WHITE)
+        ImageProcessors.applyInpainting(createSyntheticTestBitmap(), mask, 28)
+    }
+
+    @Test
     fun every_model_in_catalog_has_complete_metadata_and_code_snippet() {
         assertEquals(26, EdgeModelCatalog.allModels.size)
         EdgeModelCatalog.allModels.forEach { m ->
             assertNotNull(EdgeModelCatalog.findById(m.id))
             assertTrue("Missing taskTitle for ${m.id}", m.taskTitle.isNotBlank())
+            assertTrue("Missing implementation for ${m.id}", m.implementation.isNotBlank())
             assertTrue("Missing modelName for ${m.id}", m.modelName.isNotBlank())
             assertTrue("Missing pipelineSteps for ${m.id}", m.pipelineSteps.size >= 3)
             assertTrue("Missing coreUsagePoints for ${m.id}", m.coreUsagePoints.size >= 3)

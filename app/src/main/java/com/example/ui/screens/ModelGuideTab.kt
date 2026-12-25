@@ -82,7 +82,7 @@ fun ModelGuideTab(
                 ) {
                     EngineBadge(engineType = model.engineType, darkTheme = darkTheme)
                     Text(
-                        text = model.artifactFile,
+                        text = "当前实现：${model.implementation}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -94,6 +94,12 @@ fun ModelGuideTab(
                 )
             }
         }
+
+        Text(
+            text = "以下为 ${model.modelName} 的参考接入资料，不代表已打包或运行 ${model.artifactFile}。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
 
         // License notice if applicable (e.g., InsightFace / YOLO11n)
         model.licenseNote?.let { note ->
@@ -125,7 +131,7 @@ fun ModelGuideTab(
         // 2x2 Key specs grid
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "模型规格",
+                text = "参考规格（非当前运行配置）",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -134,7 +140,7 @@ fun ModelGuideTab(
                 SpecTile(label = "体积估算", value = model.modelSizeEstimate, modifier = Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                SpecTile(label = "运行时引擎", value = model.runtimeEngine, modifier = Modifier.weight(1f))
+                SpecTile(label = "参考引擎", value = model.runtimeEngine, modifier = Modifier.weight(1f))
                 SpecTile(label = "推荐算力", value = model.recommendedAccel, modifier = Modifier.weight(1f))
             }
         }
@@ -142,7 +148,7 @@ fun ModelGuideTab(
         // Horizontal visual pipeline flow
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "典型端侧链路",
+                text = "参考模型链路",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )

@@ -134,7 +134,7 @@ fun ModelDetailScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = model.modelName,
+                            text = "参考：${model.modelName}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
