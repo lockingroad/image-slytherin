@@ -42,6 +42,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,8 @@ import com.example.data.CanvasInteractionMode
 import com.example.data.EdgeModel
 import com.example.data.QualityReport
 import com.example.data.SampleAsset
+import com.example.data.TextAlignment
+import com.example.data.TextInk
 import com.example.data.SimilarityMatch
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.viewmodel.MainUiState
@@ -81,6 +84,13 @@ fun WorkbenchTab(
     onClearBrush: () -> Unit,
     onTapPoint: (PointF) -> Unit,
     onManualRun: () -> Unit,
+    onSelectTextRegion: (Int) -> Unit,
+    onChangeReplacementText: (String) -> Unit,
+    onChangeTextAlignment: (TextAlignment) -> Unit,
+    onChangeTextInk: (TextInk) -> Unit,
+    onChangeTextScale: (Float) -> Unit,
+    onApplyTextEdits: () -> Unit,
+    onResetTextEdits: () -> Unit,
     onSaveResult: () -> Unit,
     onShareResult: () -> Unit,
     modifier: Modifier = Modifier,
@@ -111,6 +121,8 @@ fun WorkbenchTab(
             onBrushStrokeStart = onBrushStrokeStart,
             onBrushStrokePoint = onBrushStrokePoint,
             onTapPoint = onTapPoint,
+            textEditRegions = if (model.id == "paddleocr_mlkit") uiState.textEdits else emptyList(),
+            selectedTextIndex = uiState.selectedTextIndex,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(340.dp)
@@ -450,6 +462,98 @@ fun WorkbenchTab(
             )
         }
 
+        if (model.id == "paddleocr_mlkit" && uiState.originalBitmap != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth().testTag("text_editor_card"),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(14.dp)) {
+                    Text("图片改字", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "点击画面上的文字框，或点空白处添加手动选区；修改后点执行改字。清空输入可只擦除文字。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (uiState.textEdits.isEmpty()) {
+                        Text("未识别到文字时，可在画布上点选要修改的位置。", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
+                            uiState.textEdits.forEachIndexed { index, region ->
+                                FilterChip(
+                                    selected = uiState.selectedTextIndex == index,
+                                    onClick = { onSelectTextRegion(index) },
+                                    label = { Text(region.recognizedText.ifBlank { "手动区域 ${index + 1}" }.take(18)) },
+                                    modifier = Modifier.testTag("text_region_$index"),
+                                )
+                            }
+                        }
+                    }
+                    val selected = uiState.selectedTextIndex?.let(uiState.textEdits::getOrNull)
+                    if (selected != null) {
+                        OutlinedTextField(
+                            value = selected.replacementText,
+                            onValueChange = onChangeReplacementText,
+                            label = { Text("替换文字（留空仅擦除）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("replacement_text_input"),
+                        )
+                    }
+                    if (selected != null) {
+                        Text("对齐", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextAlignment.entries.forEach { alignment ->
+                                FilterChip(
+                                    selected = selected.alignment == alignment,
+                                    onClick = { onChangeTextAlignment(alignment) },
+                                    label = { Text(when (alignment) {
+                                        TextAlignment.LEFT -> "左"
+                                        TextAlignment.CENTER -> "中"
+                                        TextAlignment.RIGHT -> "右"
+                                    }) },
+                                )
+                            }
+                        }
+                        Text("文字颜色", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextInk.entries.forEach { ink ->
+                                FilterChip(
+                                    selected = selected.ink == ink,
+                                    onClick = { onChangeTextInk(ink) },
+                                    label = { Text(when (ink) {
+                                        TextInk.AUTO -> "自动"
+                                        TextInk.BLACK -> "黑"
+                                        TextInk.WHITE -> "白"
+                                    }) },
+                                )
+                            }
+                        }
+                        Text("字号 ${(selected.fontScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                        Slider(value = selected.fontScale, onValueChange = onChangeTextScale, valueRange = 0.5f..1.5f)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onResetTextEdits, modifier = Modifier.weight(1f)) {
+                            Text("还原编辑")
+                        }
+                        Button(
+                            onClick = onApplyTextEdits,
+                            enabled = !uiState.isProcessing && uiState.textEdits.any { it.modified },
+                            modifier = Modifier.weight(1f).testTag("apply_text_edits"),
+                        ) {
+                            Text("执行改字")
+                        }
+                    }
+                    Text(
+                        "本地扩散修补 + 系统字体重绘；复杂纹理、透视或原字体不能保证还原。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
         // Reusable Save / Share Bottom Action Bar
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -459,6 +563,8 @@ fun WorkbenchTab(
         ) {
             OutlinedButton(
                 onClick = onSaveResult,
+                enabled = !uiState.isProcessing && (model.id != "paddleocr_mlkit" ||
+                    uiState.textEdits.none { it.modified } || output.processedBitmap != null),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)

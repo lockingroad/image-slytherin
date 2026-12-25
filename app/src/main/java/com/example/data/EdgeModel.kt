@@ -130,6 +130,19 @@ data class RecognizedTextLine(
     val confidence: Float?,
 )
 
+enum class TextInk { AUTO, BLACK, WHITE }
+enum class TextAlignment { LEFT, CENTER, RIGHT }
+
+data class TextEditRegion(
+    val box: RectF,
+    val recognizedText: String,
+    val replacementText: String = recognizedText,
+    val modified: Boolean = false,
+    val alignment: TextAlignment = TextAlignment.CENTER,
+    val ink: TextInk = TextInk.AUTO,
+    val fontScale: Float = 1f,
+)
+
 data class RecognizedBarcode(
     val rawValue: String,
     val formatLabel: String,
